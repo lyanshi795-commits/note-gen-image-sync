@@ -1,0 +1,24 @@
+# General
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.tmp
+*.swp
+.env
+.env.*
+
+# Node
+node_modules/
+.npm/
+
+# Python
+__pycache__/
+*.pyc
+
+# Mac/Linux
+*~
+
+# Output caches (do not ignore generated outputs under /output)
+!.keep

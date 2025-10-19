@@ -1,0 +1,245 @@
+{
+  "name": "WeChat Article Remix: Image-enhanced Markdown to GitHub",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wechat-article-remix",
+        "responseMode": "responseNode",
+        "options": {
+          "responseData": "json"
+        }
+      },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [200, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.body && $json.body.url ? $json.body.url : ($json.query && $json.query.url ? $json.query.url : $json.url)}}",
+        "options": {
+          "followRedirect": true,
+          "responseFormat": "string",
+          "timeout": 15000,
+          "ignoreResponseCode": false,
+          "batching": {"batchSize": 1},
+          "retryOnFail": true,
+          "allowUnauthorizedCerts": false,
+          "maxAttempts": 3
+        },
+        "headerParametersUi": {
+          "parameter": [
+            {"name": "User-Agent", "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"}
+          ]
+        }
+      },
+      "name": "Fetch Article",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "sourceDataMode": "jsonProperty",
+        "htmlPropertyName": "body",
+        "extractionValues": {
+          "values": [
+            {"key": "title1", "cssSelector": "h1#activity-name", "returnValue": "text"},
+            {"key": "title2", "cssSelector": "h1.rich_media_title", "returnValue": "text"},
+            {"key": "title3", "cssSelector": "meta[property='og:title']", "returnValue": "attribute", "attribute": "content"},
+            {"key": "author1", "cssSelector": "#js_name", "returnValue": "text"},
+            {"key": "author2", "cssSelector": ".rich_media_meta_nickname", "returnValue": "text"},
+            {"key": "content1", "cssSelector": "#js_content", "returnValue": "html"},
+            {"key": "content2", "cssSelector": ".rich_media_content", "returnValue": "html"},
+            {"key": "publishTime1", "cssSelector": "#publish_time", "returnValue": "text"}
+          ]
+        }
+      },
+      "name": "HTML Extract",
+      "type": "n8n-nodes-base.htmlExtract",
+      "typeVersion": 2,
+      "position": [720, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Clean, normalize, and structure article\nfunction slugify(str) {\n  return (str || '')\n    .toString()\n    .normalize('NFKD')\n    .replace(/[^\\w\\s\\-\\u4e00-\\u9fa5]/g, '')\n    .trim()\n    .replace(/\\s+/g, '-')\n    .replace(/-+/g, '-')\n    .toLowerCase();\n}\n\nconst item = items[0];\nconst src = item.json;\nconst sourceUrl = (src.body && src.body.url) || (src.query && src.query.url) || src.url || '';\n\nconst title = (src.title1 || src.title2 || src.title3 || '').replace(/\\s+/g, ' ').trim();\nlet contentHtml = (src.content1 || src.content2 || '').toString();\n\n// Basic HTML cleaning\ncontentHtml = contentHtml\n  .replace(/<script[\\s\\S]*?<\\/script>/gi, '')\n  .replace(/<style[\\s\\S]*?<\\/style>/gi, '')\n  .replace(/<!--([\\s\\S]*?)-->/g, '')\n  .replace(/<section[^>]*class=\\\"?share_tips[^>]*>[\\s\\S]*?<\\/section>/gi, '')\n  .replace(/<div[^>]*class=\\\"?qr_code_pc[^>]*>[\\s\\S]*?<\\/div>/gi, '')\n  .replace(/<div[^>]*id=\\\"?js_toobar3[^>]*>[\\s\\S]*?<\\/div>/gi, '');\n\n// Remove common footer phrases\nconst unwantedPatterns = [\n  /阅读原文[\\s\\S]*/gi,\n  /赞赏[\\s\\S]*/gi,\n  /在看[\\s\\S]*/gi,\n  /原文链接[\\s\\S]*/gi,\n  /版权[\\s\\S]*/gi\n];\nunwantedPatterns.forEach((re) => { contentHtml = contentHtml.replace(re, ''); });\n\n// Normalize lists and paragraphs to text while keeping bullet structure\nlet text = contentHtml\n  .replace(/<br\\s*\\/?>(\\s*<br\\s*\\/?>)*/gi, '\\n')\n  .replace(/<\\/(p|div)>/gi, '\\n\\n')\n  .replace(/<li[^>]*>/gi, '\\n- ')\n  .replace(/<\\/(li|ul|ol)>/gi, '\\n')\n  .replace(/<[^>]+>/g, '')\n  .replace(/\\u00A0/g, ' ')\n  .replace(/[ \\t]+/g, ' ')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\n\nconst author = (src.author1 || src.author2 || '').trim();\nconst publishTime = (src.publishTime1 || '').trim();\n\nreturn [{ json: {\n  sourceUrl,\n  title: title || '未命名',\n  author,\n  publishTime,\n  cleanText: text,\n  // keep raw HTML in case we need later\n  cleanHtml: contentHtml,\n  slugBase: slugify(title || text.slice(0, 24))\n}}];"
+      },
+      "name": "Clean & Structure",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "method": "POST",
+        "jsonParameters": true,
+        "options": {"timeout": 60000, "retryOnFail": true, "maxAttempts": 3},
+        "sendBody": true,
+        "bodyParametersJson": "={\n  \\\"model\\\": \\\"gpt-4o-mini\\\",\n  \\\"temperature\\\": 0.7,\n  \\\"response_format\\\": { \\\"type\\\": \\\"json_object\\\" },\n  \\\"messages\\\": [\n    { \\\"role\\\": \\\"system\\\", \\\"content\\\": \\\"你是一个中文写作助手，负责把输入文章提炼为摘要和大纲，并为每个小节生成图像提示词。输出严格为 JSON，字段包括：title、slug、summary、sections（每个小节包含：title、key_points（数组）、image_prompt（中文，扁平插画风格，无文字））。slug 用中文标题转拼音或简短中英文关键词，用短横线连接，全部小写，不含空格和标点。\\\" },\n    { \\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"标题：{{$json.title}}\\\\n\\\\n正文：\\\\n{{$json.cleanText}}\\\" }\n  ]\n}",
+        "headerParametersUi": {
+          "parameter": [
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "Authorization", "value": "={{'Bearer ' + $env.OPENAI_API_KEY}}"}
+          ]
+        }
+      },
+      "name": "OpenAI: Outline + Prompts (JSON)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1200, 140]
+    },
+    {
+      "parameters": {
+        "functionCode": "const resp = items[0].json;\nlet content = '';\ntry { content = resp.choices[0].message.content; } catch (e) { throw new Error('OpenAI outline response missing content'); }\nlet data;\ntry { data = JSON.parse(content); } catch (e) { throw new Error('Failed to parse JSON from OpenAI outline: ' + content); }\nfunction slugify(s) { return (s || '').toString().normalize('NFKD').replace(/[^\\w\\s\\-\\u4e00-\\u9fa5]/g, '').trim().replace(/\\s+/g, '-').replace(/-+/g, '-').toLowerCase(); }\nconst title = data.title || $json.title;\nconst slug = (data.slug && data.slug.length > 0) ? data.slug.toLowerCase() : slugify(title);\nreturn [{ json: { title, slug, summary: data.summary || '', sections: Array.isArray(data.sections) ? data.sections : [], sourceUrl: $json.sourceUrl } }];"
+      },
+      "name": "Parse Outline JSON",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [1440, 140]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Produce one item per section for image generation and commit\nconst { sections = [], slug = '' } = items[0].json;\nconst imageItems = sections.map((sec, idx) => ({ json: { sectionIndex: idx + 1, sectionTitle: sec.title || `第${idx+1}节`, imagePrompt: `${sec.image_prompt || ''}。扁平插画风格，无文字，干净背景，颜色简洁，高清矢量风。`, filePath: `output/assets/${slug}/${idx + 1}.png`, slug } }));\nreturn imageItems;"
+      },
+      "name": "Prepare Section Items",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [1680, 20]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/images/generations",
+        "method": "POST",
+        "jsonParameters": true,
+        "options": {"timeout": 120000, "retryOnFail": true, "maxAttempts": 3},
+        "sendBody": true,
+        "bodyParametersJson": "={\n  \\\"model\\\": \\\"gpt-image-1\\\",\n  \\\"prompt\\\": \\\"{{$json.imagePrompt}}\\\",\n  \\\"size\\\": \\\"1024x1024\\\",\n  \\\"n\\\": 1,\n  \\\"response_format\\\": \\\"b64_json\\\"\n}",
+        "headerParametersUi": {
+          "parameter": [
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "Authorization", "value": "={{'Bearer ' + $env.OPENAI_API_KEY}}"}
+          ]
+        }
+      },
+      "name": "OpenAI: Generate Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1920, 20]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Prepare GitHub commit payload for each image\nconst b64 = items[0].json.data && items[0].json.data[0] && items[0].json.data[0].b64_json;\nif (!b64) { throw new Error('No image data from OpenAI'); }\nconst fp = items[0].json.filePath;\nconst idx = items[0].json.sectionIndex || 1;\nconst sg = items[0].json.slug || 'article';\nreturn [{ json: { filePath: fp, contentB64: b64, commitMessage: `chore: add image ${idx} for ${sg}` } }];"
+      },
+      "name": "Build Image Commit JSON",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [2140, 20]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{$env.GITHUB_REPO_OWNER}}/{{$env.GITHUB_REPO_NAME}}/contents/{{$json.filePath}}",
+        "method": "PUT",
+        "jsonParameters": true,
+        "sendBody": true,
+        "options": {"timeout": 60000, "retryOnFail": true, "maxAttempts": 3},
+        "bodyParametersJson": "={\n  \\\"message\\\": \\\"{{$json.commitMessage}}\\\",\n  \\\"content\\\": \\\"{{$json.contentB64}}\\\",\n  \\\"branch\\\": \\\"{{$env.GITHUB_BRANCH || 'main'}}\\\"\n}",
+        "headerParametersUi": {
+          "parameter": [
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "Accept", "value": "application/vnd.github+json"},
+            {"name": "Authorization", "value": "={{'Bearer ' + $env.GITHUB_TOKEN}}"}
+          ]
+        }
+      },
+      "name": "GitHub: Create Image File",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2380, 20]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "method": "POST",
+        "jsonParameters": true,
+        "options": {"timeout": 120000, "retryOnFail": true, "maxAttempts": 3},
+        "sendBody": true,
+        "bodyParametersJson": "={\n  \\\"model\\\": \\\"gpt-4o-mini\\\",\n  \\\"temperature\\\": 0.7,\n  \\\"messages\\\": [\n    { \\\"role\\\": \\\"system\\\", \\\"content\\\": \\\"你是一个中文写作助手，请将输入内容改写为“科普版”风格（清晰易懂、示例说明），输出纯 Markdown：包含 # 标题、自动目录（Table of Contents）、每个小节用二级标题。请在每个小节开头预留占位符 {{IMAGE_序号}}（从1开始），不要包含任何其他额外说明。\\\" },\n    { \\\"role\\\": \\\"user\\\", \\\"content\\\": \\\"标题：{{$json.title}}\\\\n\\\\n摘要：{{ $json.summary }}\\\\n\\\\n大纲：{{ JSON.stringify($json.sections) }}\\\\n\\\\n正文（清洗后）：\\\\n{{$node(\\\\\\\"Clean & Structure\\\\\\\").json.cleanText}}\\\" }\n  ]\n}",
+        "headerParametersUi": {
+          "parameter": [
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "Authorization", "value": "={{'Bearer ' + $env.OPENAI_API_KEY}}"}
+          ]
+        }
+      },
+      "name": "OpenAI: Rewrite to Markdown",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1200, 460]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Assemble final Markdown, inject image paths and source attribution, compute output path\nconst outline = $node['Parse Outline JSON'].json;\nconst title = outline.title || '未命名';\nconst slug = outline.slug || 'article';\nconst sections = outline.sections || [];\n// Markdown body from OpenAI\nconst resp = items[0].json;\nconst content = resp.choices && resp.choices[0] && resp.choices[0].message && resp.choices[0].message.content ? resp.choices[0].message.content : '';\nlet md = content || `# ${title}`;\n// Replace {{IMAGE_n}} placeholders\nsections.forEach((sec, i) => {\n  const n = i + 1;\n  const path = `output/assets/${slug}/${n}.png`;\n  const alt = (sec.title || `配图${n}`).replace(/[\\[\\]]/g, '');\n  const imgMd = `![${alt}](${path})`;\n  const regex = new RegExp(`\\\\{\\\\{IMAGE_${n}\\\\}\\\\}`, 'g');\n  md = md.replace(regex, imgMd);\n});\n// Append attribution\nconst sourceUrl = $node['Clean & Structure'].json.sourceUrl || '';\nmd += `\\n\\n---\\n\\n> 本文基于微信公众号文章进行二次创作，感谢原作者与平台。\\\\n\\\\n> 来源链接：${sourceUrl}`;\n\n// Compute dated path\nconst now = new Date();\nconst YYYY = now.getFullYear();\nconst MM = String(now.getMonth() + 1).padStart(2, '0');\nconst DD = String(now.getDate()).padStart(2, '0');\nconst mdPath = `output/${YYYY}/${MM}/${DD}/${slug}.md`;\n\nconst b64 = Buffer.from(md, 'utf-8').toString('base64');\nreturn [{ json: { markdown: md, markdownPath: mdPath, contentB64: b64, slug, title } }];"
+      },
+      "name": "Assemble Markdown",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [1440, 460]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.github.com/repos/{{$env.GITHUB_REPO_OWNER}}/{{$env.GITHUB_REPO_NAME}}/contents/{{$json.markdownPath}}",
+        "method": "PUT",
+        "jsonParameters": true,
+        "sendBody": true,
+        "options": {"timeout": 60000, "retryOnFail": true, "maxAttempts": 3},
+        "bodyParametersJson": "={\n  \\\"message\\\": \\\"feat: add remixed article {{$json.title}} ({{$json.slug}})\\\",\n  \\\"content\\\": \\\"{{$json.contentB64}}\\\",\n  \\\"branch\\\": \\\"{{$env.GITHUB_BRANCH || 'main'}}\\\"\n}",
+        "headerParametersUi": {
+          "parameter": [
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "Accept", "value": "application/vnd.github+json"},
+            {"name": "Authorization", "value": "={{'Bearer ' + $env.GITHUB_TOKEN}}"}
+          ]
+        }
+      },
+      "name": "GitHub: Create Markdown",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1680, 460]
+    },
+    {
+      "parameters": {
+        "responseBody": "={\n  slug: $node['Parse Outline JSON'].json.slug,\n  markdownPath: $node['Assemble Markdown'].json.markdownPath,\n  images: ($node['Parse Outline JSON'].json.sections || []).map((s, i) => `output/assets/${$node['Parse Outline JSON'].json.slug}/${i+1}.png`)\n}"
+      },
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1920, 460]
+    }
+  ],
+  "connections": {
+    "Webhook": {"main": [[{"node": "Fetch Article", "type": "main", "index": 0}]]},
+    "Fetch Article": {"main": [[{"node": "HTML Extract", "type": "main", "index": 0}]]},
+    "HTML Extract": {"main": [[{"node": "Clean & Structure", "type": "main", "index": 0}]]},
+    "Clean & Structure": {"main": [[{"node": "OpenAI: Outline + Prompts (JSON)", "type": "main", "index": 0}]]},
+    "OpenAI: Outline + Prompts (JSON)": {"main": [[{"node": "Parse Outline JSON", "type": "main", "index": 0}]]},
+    "Parse Outline JSON": {
+      "main": [
+        [{"node": "Prepare Section Items", "type": "main", "index": 0}],
+        [{"node": "OpenAI: Rewrite to Markdown", "type": "main", "index": 0}]
+      ]
+    },
+    "Prepare Section Items": {"main": [[{"node": "OpenAI: Generate Image", "type": "main", "index": 0}]]},
+    "OpenAI: Generate Image": {"main": [[{"node": "Build Image Commit JSON", "type": "main", "index": 0}]]},
+    "Build Image Commit JSON": {"main": [[{"node": "GitHub: Create Image File", "type": "main", "index": 0}]]},
+    "OpenAI: Rewrite to Markdown": {"main": [[{"node": "Assemble Markdown", "type": "main", "index": 0}]]},
+    "Assemble Markdown": {"main": [[{"node": "GitHub: Create Markdown", "type": "main", "index": 0}]]},
+    "GitHub: Create Markdown": {"main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]}
+  },
+  "settings": {"executionOrder": "v1", "timezone": "Asia/Shanghai", "saveExecutionProgress": true},
+  "pinData": {},
+  "staticData": {},
+  "meta": {"templateCredsSetupCompleted": false},
+  "tags": [{"name": "wechat"}, {"name": "openai"}, {"name": "github"}]
+}
